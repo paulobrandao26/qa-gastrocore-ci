@@ -1,0 +1,95 @@
+name: QA E2E (Playwright)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      browser:
+        description: 'Navegador para rodar os testes'
+        type: choice
+        default: chromium
+        options: [chromium, firefox, webkit, todos]
+  schedule:
+    # Execução noturna: 06:00 UTC = 03:00 em Brasília
+    - cron: '0 6 * * *'
+
+# Cancela execuções antigas do mesmo branch quando chega uma nova
+concurrency:
+  group: qa-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: E2E (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Botão manual roda o navegador escolhido; push, PR, cron e "todos" rodam os três.
+        browser: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.browser != 'todos' && format('["{0}"]', inputs.browser) || '["chromium","firefox","webkit"]') }}
+    env:
+      CI: true
+      BASE_URL: ${{ vars.BASE_URL || 'https://lab.gastrocore.cesic.com.br' }}
+      KDS_PIN: ${{ secrets.KDS_PIN }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Instalar navegador ${{ matrix.browser }}
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+
+      - name: Rodar testes E2E
+        run: npx playwright test --project=${{ matrix.browser }}
+
+      - name: Resumo dos testes (Job Summary)
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs");
+            if (!fs.existsSync("results.json")) { console.log("sem results.json"); process.exit(0); }
+            const r = JSON.parse(fs.readFileSync("results.json", "utf8"));
+            const s = r.stats || {};
+            const linhas = [];
+            const walk = (suite, prefixo) => {
+              for (const sp of suite.specs || []) {
+                const res = (sp.tests[0]?.results || []).at(-1);
+                const st = res?.status || "skipped";
+                const icone = st === "passed" ? "✅" : st === "skipped" ? "⏭️" : "❌";
+                linhas.push(`| ${icone} | ${prefixo}${sp.title} | ${((res?.duration || 0) / 1000).toFixed(1)}s |`);
+              }
+              for (const child of suite.suites || []) walk(child, prefixo);
+            };
+            (r.suites || []).forEach((s2) => walk(s2, ""));
+            const md = [
+              `## Playwright • ${process.env.BROWSER}`,
+              ``,
+              `**Passaram:** ${s.expected ?? 0} • **Falharam:** ${s.unexpected ?? 0} • **Instáveis:** ${s.flaky ?? 0} • **Pulados:** ${s.skipped ?? 0}`,
+              ``,
+              `| | Cenário | Tempo |`,
+              `|---|---|---|`,
+              ...linhas,
+            ].join("\n");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + "\n");
+          '
+        env:
+          BROWSER: ${{ matrix.browser }}
+
+      - name: Publicar relatório HTML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ matrix.browser }}
+          path: playwright-report/
+          retention-days: 7
