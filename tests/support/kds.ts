@@ -31,14 +31,20 @@ export async function abrirEstacao(page: Page, nome: string) {
 
 /** Percorre os turnos até achar um com tickets na fila. Retorna o turno ou null. */
 export async function selecionarTurnoComTickets(page: Page): Promise<string | null> {
-  const verPop = page.getByRole('button', { name: /Ver POP/i });
-  if (await verPop.first().isVisible().catch(() => false)) return 'atual';
+  const verPop = page.getByRole('button', { name: /Ver POP/i }).first();
+  // Espera de verdade a fila carregar (isVisible não espera).
+  const temTicket = (ms: number) =>
+    verPop.waitFor({ state: 'visible', timeout: ms }).then(() => true, () => false);
+
+  await expect(page.getByText(/\d+\s*Fila/).first()).toBeVisible();
+  if (await temTicket(5_000)) return 'atual';
 
   for (const turno of ['Desjejum', 'Almoço', 'Coffee Break', 'Jantar', 'Ceia']) {
-    const botao = page.getByRole('button', { name: turno, exact: true });
-    if ((await botao.count()) === 0) continue;
-    await botao.first().click();
-    if (await verPop.first().isVisible({ timeout: 3_000 }).catch(() => false)) return turno;
+    const botao = page.getByRole('button', { name: turno, exact: true }).first();
+    if (!(await botao.isVisible())) continue;
+    // Se a tela ainda estiver se redesenhando, tenta o próximo turno em vez de travar o teste.
+    const clicou = await botao.click({ timeout: 10_000 }).then(() => true, () => false);
+    if (clicou && (await temTicket(5_000))) return turno;
   }
   return null;
 }
